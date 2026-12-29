@@ -35,6 +35,7 @@ const cvStyles = StyleSheet.create({
   },
   name: {
     fontSize: 14,
+    lineHeight: 1.22, // sinon hérité à la taille de la page : le nom touche les coordonnées
     fontFamily: "Helvetica-Bold",
     letterSpacing: 1.2,
     textTransform: "uppercase",
@@ -63,6 +64,10 @@ const cvStyles = StyleSheet.create({
   skillsFlow: { fontSize: 9, marginTop: 2, marginBottom: 2 },
   languagesLine: { fontSize: 9, fontFamily: "Helvetica-Bold" },
 });
+
+/** «   |  dates  |  lieu » sans les parties absentes (pas de barre orpheline sans dates). */
+const tail = (...parts: (string | null | undefined)[]) =>
+  parts.filter((p) => p?.trim()).map((p) => `  |  ${p}`).join("");
 
 type Ty = (s: string | null | undefined) => string;
 
@@ -117,8 +122,7 @@ export function CVDocument({ cv, language = "fr" }: { cv: GeneratedCV; language?
                     {e.company ? ` — ${e.company}` : ""}
                   </Text>
                   <Text style={cvStyles.expDates}>
-                    {`  |  ${expDateRange(e.start_date, e.end_date, language)}`}
-                    {e.location ? `  |  ${e.location}` : ""}
+                    {tail(expDateRange(e.start_date, e.end_date, language), e.location)}
                   </Text>
                 </Text>
                 <Bullets items={e.bullet_points ?? []} ty={ty} />
@@ -138,7 +142,7 @@ export function CVDocument({ cv, language = "fr" }: { cv: GeneratedCV; language?
                     {p.role ? ` — ${p.role}` : ""}
                   </Text>
                   <Text style={cvStyles.expDates}>
-                    {`  |  ${expDateRange(p.start_date, p.end_date, language)}`}
+                    {tail(expDateRange(p.start_date, p.end_date, language))}
                   </Text>
                 </Text>
                 <Bullets items={p.bullet_points ?? []} ty={ty} />
@@ -155,7 +159,7 @@ export function CVDocument({ cv, language = "fr" }: { cv: GeneratedCV; language?
                 <Text style={cvStyles.eduSchool}>
                   <Text style={cvStyles.expTitleBold}>{e.school}</Text>
                   <Text style={cvStyles.expDates}>
-                    {`  |  ${eduYearRange(e.start_date, e.end_date, language)}`}
+                    {tail(eduYearRange(e.start_date, e.end_date, language))}
                   </Text>
                 </Text>
                 {(e.degree || e.field) && (

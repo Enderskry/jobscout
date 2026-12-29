@@ -133,7 +133,7 @@ export async function renderCVDocx(cv: GeneratedCV, language: DocLang = "fr"): P
           children: [
             new TextRun({ text: e.school, bold: true, size: SZ_BODY + 1, font: FONT }),
             new TextRun({
-              text: `  |  ${eduYearRange(e.start_date, e.end_date, language)}`,
+              text: [eduYearRange(e.start_date, e.end_date, language)].filter(Boolean).map((d) => `  |  ${d}`).join(""),
               italics: true,
               size: SZ_BODY,
               color: "3a3a3c",
