@@ -111,6 +111,15 @@ Page Offres › « Définir ma ville » : choisissez votre ville de référence 
 - **Offres en France sans ville précise** (télétravail, région seule) : hors rayon par défaut, « Les inclure » les ajoute. Une offre à l'étranger sans ville n'entre jamais dans un rayon.
 - **Calcul local** : communes françaises et villes du monde sont embarquées dans `lib/geo/data` (`lib/geo`) ; rien n'est envoyé hors de l'ordinateur, aucune carte n'est chargée. Seul le code de la commune choisie est enregistré dans la base locale. Reconstruire la base : `node scripts/build-geo.mjs <dossier des sources>` (sources et adresses de téléchargement en tête du script).
 
+## Recherche locale et petits boulots
+
+Page Offres, sous les filtres :
+
+- **Prochains scans France Travail** : toute la France, ou 10 à 100 km autour de la ville de référence ; « Temps partiel seulement » limite le scan aux offres à temps partiel. Les autres sources ne sont pas concernées.
+- **Puces « Temps partiel » et « Week-end mentionné »** : repérage dans le texte enregistré (`lib/work-time.ts`). Une offre qui n'en parle pas dans son extrait n'est pas signalée ; « week-ends libres » ne compte pas.
+
+Sans identifiants d'API, France Travail ne donne qu'un extrait d'environ 200 caractères par offre : ouvrez l'annonce pour lire les horaires complets.
+
 ## Extraction du CV
 
 Cascade selon le type de fichier : PDF (`pdf-parse` ou `pdfjs-dist` multi-colonnes, meilleur retenu), DOCX (`mammoth`), image (`tesseract.js` FR+EN), TXT. Les modèles de reconnaissance d'image (FR, EN) sont téléchargés une fois depuis `cdn.jsdelivr.net`, puis gardés dans le sous-dossier `ocr` du dossier de données (jamais dans le dossier de l'application). Puis extraction structurée par le fournisseur d'IA choisi (appel d'outil forcé, ou réponse JSON contrainte selon le fournisseur), validation Zod, score de confiance et **garde-fou anti-hallucination** (suppression des entreprises et compétences non ancrées dans le profil).

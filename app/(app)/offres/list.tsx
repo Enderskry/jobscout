@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, ArrowUpRight, Briefcase, CalendarDays, ChevronDown, MapPin, RotateCcw, Search, SlidersHorizontal } from "lucide-react";
@@ -34,12 +34,15 @@ export function OffresList({
   initialVieOnly = false,
   initialMinScore = 0,
   homeSuggestion = null,
+  scanSettings = null,
 }: {
   initialResult: OffersSearch;
   initialVieOnly?: boolean;
   initialMinScore?: number;
   /** Commune proposée d'après le lieu du profil, tant qu'aucune ville de référence n'est choisie. */
   homeSuggestion?: HomeCommune | null;
+  /** Réglages des prochains scans, sous les filtres. */
+  scanSettings?: ReactNode;
 }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -50,6 +53,8 @@ export function OffresList({
   const [contracts, setContracts] = useState<Set<ContractCategory>>(() => new Set(initialVieOnly ? ["vie"] : []));
   const scoreThreshold = initialMinScore || DEFAULT_MIN_SCORE;
   const [minScore, setMinScore] = useState(initialMinScore > 0);
+  const [partTime, setPartTime] = useState(false);
+  const [weekend, setWeekend] = useState(false);
   const [sortBy, setSortBy] = useState<OffersSort>("smart");
   // Distance : rayon en km (0 = dans la commune), null = toutes distances.
   const [radius, setRadius] = useState<number | null>(null);
@@ -66,11 +71,11 @@ export function OffresList({
   const initialVieRef = useRef(initialVieOnly);
   const contractKey = [...contracts].sort().join(",");
   const vieFilter = contracts.has("vie");
-  const hasFilters = !!query || !!source || !!country || contracts.size > 0 || minScore || radius !== null;
-  const activeFilterCount = Number(!!source) + Number(!!country) + contracts.size + Number(minScore) + Number(radius !== null);
+  const hasFilters = !!query || !!source || !!country || contracts.size > 0 || minScore || partTime || weekend || radius !== null;
+  const activeFilterCount = Number(!!source) + Number(!!country) + contracts.size + Number(minScore) + Number(partTime) + Number(weekend) + Number(radius !== null);
   const distanceFacets = result.facets.distance;
   const home = distanceFacets.home;
-  const { countries, sources, contractCounts } = result.facets;
+  const { countries, sources, contractCounts, partTime: partTimeCount, weekend: weekendCount } = result.facets;
   const shown = result.offers;
   const remaining = Math.max(0, result.total - shown.length);
   const selected = shown.find((offer) => offer.id === selectedId) ?? shown[0] ?? null;
@@ -121,6 +126,8 @@ export function OffresList({
     if (country) params.set("country", country);
     if (contractKey) params.set("contracts", contractKey);
     if (minScore) params.set("minScore", String(scoreThreshold));
+    if (partTime) params.set("partTime", "1");
+    if (weekend) params.set("weekend", "1");
     if (radius !== null) params.set("radius", String(radius));
     if (radius !== null && includeUnlocated) params.set("unlocated", "1");
     setLoading(true);
@@ -143,10 +150,10 @@ export function OffresList({
       }
     }, page > 1 ? 0 : query ? 250 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [query, source, country, contractKey, minScore, scoreThreshold, sortBy, radius, includeUnlocated, page, refreshKey]);
+  }, [query, source, country, contractKey, minScore, scoreThreshold, partTime, weekend, sortBy, radius, includeUnlocated, page, refreshKey]);
 
   function reset() {
-    setQuery(""); setSource(""); setCountry(""); setContracts(new Set()); setMinScore(false); setRadius(null); setIncludeUnlocated(false); setSelectedId(null); setFiltersExpanded(false); setPage(1);
+    setQuery(""); setSource(""); setCountry(""); setContracts(new Set()); setMinScore(false); setPartTime(false); setWeekend(false); setRadius(null); setIncludeUnlocated(false); setSelectedId(null); setFiltersExpanded(false); setPage(1);
   }
 
   useEffect(() => {
@@ -165,6 +172,7 @@ export function OffresList({
     }
     setPage(1);
     setRefreshKey((key) => key + 1);
+    router.refresh(); // la zone des prochains scans suit la ville
   }
 
   function toggleContract(contract: ContractCategory) {
@@ -211,6 +219,16 @@ export function OffresList({
             </Chip>
           ))}
           <Chip active={minScore} onClick={() => { setMinScore(!minScore); setPage(1); }}>Score {scoreThreshold}+</Chip>
+          {(partTimeCount > 0 || partTime) && (
+            <Chip active={partTime} onClick={() => { setPartTime(!partTime); setPage(1); }}>
+              Temps partiel <span className="font-normal tabular-nums">{numberFormat.format(partTimeCount)}</span>
+            </Chip>
+          )}
+          {(weekendCount > 0 || weekend) && (
+            <Chip active={weekend} onClick={() => { setWeekend(!weekend); setPage(1); }}>
+              Week-end mentionné <span className="font-normal tabular-nums">{numberFormat.format(weekendCount)}</span>
+            </Chip>
+          )}
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -251,6 +269,7 @@ export function OffresList({
           )}
           {hasFilters && <button type="button" onClick={reset} className="inline-flex h-9 items-center gap-1.5 px-2 text-small font-semibold text-accent hover:underline"><RotateCcw className="h-3.5 w-3.5" /> Effacer les filtres</button>}
         </div>
+        {scanSettings}
         </div>
       </section>
 
@@ -331,6 +350,8 @@ function OfferRowContent({ offer }: { offer: OffreSummary }) {
           {offer.posted_at && <span className="mr-1 text-caption text-textSecondary">{formatRelativeDate(offer.posted_at)}</span>}
           <Badge>{sourceLabels[offer.source] ?? offer.source}</Badge>
           {offer.contract_category !== "autre" && <Badge variant={offer.contract_category === "vie" ? "info" : "default"}>{CONTRACT_LABELS[offer.contract_category]}</Badge>}
+          {offer.part_time && <Badge>Temps partiel</Badge>}
+          {offer.weekend && <Badge>Week-end</Badge>}
           {(offer.has_cv || offer.has_lm) && <Badge variant="success">Dossier prêt</Badge>}
           {offer.description_status === "failed" && <Badge variant="warning">Annonce partielle</Badge>}
         </span>
@@ -372,6 +393,7 @@ function OfferPreview({ offer }: { offer: OffreSummary }) {
         )}
         {offer.posted_at && <span className="inline-flex items-center gap-1.5"><CalendarDays className="h-4 w-4" /> {formatRelativeDate(offer.posted_at)}</span>}
         {offer.contract_category !== "autre" && <span>{CONTRACT_LABELS[offer.contract_category]}</span>}
+        {offer.part_time && <span>Temps partiel</span>}
       </div>
       <div className="py-5">
         <p className="text-small font-semibold">Pourquoi cette offre ?</p>

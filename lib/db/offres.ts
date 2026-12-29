@@ -7,6 +7,7 @@ import type { ScoreResult } from "@/lib/ai/score-offre";
 import { classifyContract, CONTRACT_ORDER, type ContractCategory } from "@/lib/contracts";
 import { fixMojibake, sanitizeScrapedOffre } from "@/lib/offres/clean-text";
 import { ensureOffresRepaired } from "./repair-markup";
+import { isPartTime, mentionsWeekend } from "@/lib/work-time";
 
 export type { ScrapedOffre };
 
@@ -56,6 +57,9 @@ export type OffreSummary = Pick<
 > & {
   description_text: string;
   score_reason: string | null;
+  /** Rythme repéré dans l'annonce (lib/work-time.ts). */
+  part_time: boolean;
+  weekend: boolean;
   /** Distance à vol d'oiseau depuis la ville de référence (km), null si inconnue ou sans ville. */
   distance_km: number | null;
   /** Même commune que la ville de référence (arrondissements de Paris, Lyon, Marseille compris). */
@@ -90,6 +94,8 @@ type BaseFacets = {
   sources: string[];
   contractCounts: Record<ContractCategory, number>;
   hasVie: boolean;
+  partTime: number;
+  weekend: number;
 };
 
 export type OffersSearch = {
@@ -190,7 +196,8 @@ function buildOffresCache(fingerprint: string): OffresCache {
       END END AS geo_hint,
       -- France Travail range parfois le département dans le champ entreprise (« 974 »).
       CASE WHEN o.source = 'francetravail' AND (trim(o.company) GLOB '[0-9][0-9]' OR trim(o.company) GLOB '[0-9][0-9][0-9]' OR trim(o.company) IN ('2A', '2B'))
-        THEN trim(o.company) END AS geo_dep
+        THEN trim(o.company)
+        WHEN o.source = 'francetravail' AND json_valid(o.raw_payload) THEN json_extract(o.raw_payload, '$.dep') END AS geo_dep
     FROM offres o ORDER BY ${SMART_ORDER}
   `).all() as CacheRow[];
 
@@ -216,6 +223,8 @@ function buildOffresCache(fingerprint: string): OffresCache {
       company: row.company, country: row.country, location: row.location,
       posted_at: row.posted_at, score: row.score, is_vie: row.is_vie,
       description_status: row.description_status, contract_category,
+      part_time: isPartTime({ ...row, description_text: row.head ?? "" }),
+      weekend: mentionsWeekend({ title: row.title, description_text: row.head ?? "" }),
       has_cv: !!row.has_cv, has_lm: !!row.has_lm,
       // substr() compte des caractères, slice() des unités UTF-16 (émojis) : on
       // recoupe pour rendre exactement l’extrait d’avant.
@@ -235,6 +244,8 @@ function buildOffresCache(fingerprint: string): OffresCache {
       sources: [...sources].sort(),
       contractCounts,
       hasVie: contractCounts.vie > 0,
+      partTime: smart.filter((o) => o.part_time).length,
+      weekend: smart.filter((o) => o.weekend).length,
     },
   };
 }
@@ -304,6 +315,8 @@ export function searchOffres(opts: {
   minScore?: boolean | number;
   /** Raccourci de ?vie=1 : même règle que la puce contrat « V.I.E » (contract_category). */
   vieOnly?: boolean;
+  partTime?: boolean;
+  weekend?: boolean;
   sortBy?: OffersSort;
   /** Ville de référence (lib/distance/home.ts) : sans elle, ni distance, ni rayon, ni tri par distance. */
   home?: DistanceOrigin | null;
@@ -325,6 +338,8 @@ export function searchOffres(opts: {
     if (contracts.size && !contracts.has(row.contract_category)) return false;
     if (minScore > 0 && (row.score ?? 0) < minScore) return false;
     if (opts.vieOnly && row.contract_category !== "vie") return false;
+    if (opts.partTime && !row.part_time) return false;
+    if (opts.weekend && !row.weekend) return false;
     return true;
   });
 
@@ -403,6 +418,7 @@ export function searchOffres(opts: {
       description_text: row.excerpt,
       score_reason: parseJson<{ reason?: string } | null>(row.score_breakdown, null)?.reason ?? null,
       contract_category: row.contract_category,
+      part_time: row.part_time, weekend: row.weekend,
       has_cv: row.has_cv, has_lm: row.has_lm,
       distance_km: distances.get(row.id) ?? null,
       same_city: sameCity.has(row.id),

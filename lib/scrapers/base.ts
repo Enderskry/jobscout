@@ -29,6 +29,10 @@ export type ScrapeCriteria = {
   sectors: string[];
   countries: string[];
   maxOffres?: number;
+  /** Recherche locale (France Travail) : code INSEE de la commune et rayon. */
+  near?: { commune: string; radiusKm: number };
+  /** Temps partiel seulement (France Travail). */
+  partTime?: boolean;
 };
 
 export type ProgressEvent =

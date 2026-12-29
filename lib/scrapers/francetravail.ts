@@ -6,7 +6,6 @@ import { snippetToHtml } from "@/lib/text/entities";
 import {
   parseDocument,
   firstMatchHtml,
-  largestTextBlockHtml,
   extractJobPostingLd,
   BROWSER_HEADERS,
   sleep,
@@ -15,20 +14,41 @@ import {
 const SOURCE = "francetravail";
 
 // Stratégie 1 : API officielle v2 (si FT_CLIENT_ID / FT_CLIENT_SECRET fournis)
-// Stratégie 2 : scraping HTML de candidat.francetravail.fr (server-rendered)
+// Stratégie 2 : scraping HTML de candidat.francetravail.fr (server-rendered). Depuis au
+// moins le 08/12/2026, la page de détail ne contient plus la description : on garde
+// alors l'extrait de la carte de recherche (environ 200 caractères), jamais un autre texte.
 const API_BASE = "https://api.francetravail.io/partenaire/offresdemploi/v2";
 const TOKEN_URL =
   "https://entreprise.francetravail.fr/connexion/oauth2/access_token?realm=/partenaire";
 const SEARCH_PAGE = "https://candidat.francetravail.fr/offres/recherche";
 
+// Description de l'offre dans sa page de détail. Pas de « .media-body » ni d'« article » :
+// sur cette page, ce sont les cartes d'AUTRES offres et des services (C23, 08/12/2026).
 const DETAIL_SELECTORS = [
   '[itemprop="description"]',
   '[data-test="offre-detail"]',
   "#description-libelle",
   "section.description-offre",
-  ".media-body",
-  "article",
 ];
+
+// Zones de la page de détail qui parlent d'autres offres ou de services : jamais lues.
+// `.modal-details` = bloc caché « D'autres offres peuvent vous intéresser ».
+const DETAIL_NOISE = [".modal-details", "#panel-right", "li[data-id-offre]", "header", "footer", "nav", "aside"];
+
+/**
+ * Description propre à l'offre dans sa page de détail, ou null. Plus de repli
+ * « plus grand bloc de texte » : sur cette page, il attrapait les offres similaires
+ * ou un texte d'aide, et chaque offre recevait la description d'une autre (C23).
+ */
+function detailDescriptionHtml(doc: Document): string | null {
+  const ld = extractJobPostingLd(doc);
+  if (ld?.description_html) return ld.description_html;
+  for (const el of Array.from(doc.querySelectorAll(DETAIL_NOISE.join(", ")))) el.remove();
+  return firstMatchHtml(doc, DETAIL_SELECTORS, 200);
+}
+
+const SNIPPET_ONLY =
+  "description courte : extrait de la liste des résultats (texte complet avec les identifiants de l'API France Travail)";
 
 let cachedToken: { token: string; expires: number } | null = null;
 
@@ -68,6 +88,7 @@ type FtApiJob = {
   lieuTravail?: { libelle?: string };
   typeContratLibelle?: string;
   typeContrat?: string;
+  dureeTravailLibelleConverti?: string;
   salaire?: { libelle?: string };
   dateCreation?: string;
   dateActualisation?: string;
@@ -101,7 +122,8 @@ function apiJobToScraped(job: FtApiJob): ScrapedOffre | null {
     company: job.entreprise?.nom?.trim() ?? "",
     country: "France",
     location: city || null,
-    contract_type: job.typeContratLibelle ?? job.typeContrat ?? null,
+    // « CDI - Temps partiel » : le temps de travail sert au filtre de la page Offres.
+    contract_type: [job.typeContratLibelle ?? job.typeContrat, job.dureeTravailLibelleConverti].filter(Boolean).join(" - ") || null,
     salary: job.salaire?.libelle ?? null,
     description_html: fullText
       .split(/\n\n+/)
@@ -115,13 +137,18 @@ function apiJobToScraped(job: FtApiJob): ScrapedOffre | null {
   };
 }
 
-async function fetchApi(keywords: string, start: number, size: number): Promise<FtApiJob[]> {
+async function fetchApi(keywords: string, start: number, size: number, criteria: ScrapeCriteria): Promise<FtApiJob[]> {
   const token = await getToken();
   if (!token) return [];
   const params = new URLSearchParams({
     motsCles: keywords,
     range: `${start}-${start + size - 1}`,
   });
+  if (criteria.near) {
+    params.set("commune", criteria.near.commune);
+    params.set("distance", String(criteria.near.radiusKm));
+  }
+  if (criteria.partTime) params.set("tempsPlein", "false");
   const res = await fetch(`${API_BASE}/offres/search?${params}`, {
     headers: { accept: "application/json", authorization: `Bearer ${token}` },
   });
@@ -137,9 +164,35 @@ export type HtmlCard = {
   city: string | null;
   contract: string | null;
   snippet: string;
+  /** Département de la carte (« 34 - PEROLS » → « 34 »). */
+  dep?: string | null;
+  /** Date de publication (AAAA-MM-JJ) déduite de « Publié il y a N jours » ; absente ou null si inconnue. */
+  postedAt?: string | null;
 };
 
-function parseHtmlSearch(html: string): HtmlCard[] {
+/**
+ * Date de publication d'une carte de résultats : « Publié aujourd'hui », « hier »,
+ * « il y a N jours ». « Plus de 30 jours » ou un texte inconnu donnent null : la date
+ * n'est jamais inventée. Jour calculé en UTC, comme `datetime('now')` de SQLite.
+ */
+export function postedAtFromCardDate(text: string, now: Date = new Date()): string | null {
+  const t = text.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[’‘ʼ]/g, "'");
+  if (/plus de/.test(t)) return null;
+  let days: number | null = null;
+  if (/aujourd'?hui/.test(t)) days = 0;
+  else if (/\bhier\b/.test(t)) days = 1;
+  else {
+    const m = /il y a (\d{1,3}) jours?\b/.exec(t);
+    if (m) days = Number(m[1]);
+  }
+  if (days === null) return null;
+  return new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Résultats par page sur candidat.francetravail.fr (paramètre `range=début-fin`). */
+const PAGE_SIZE = 20;
+
+export function parseHtmlSearch(html: string): HtmlCard[] {
   const doc = parseDocument(html);
   const out: HtmlCard[] = [];
   for (const li of Array.from(doc.querySelectorAll("li[data-id-offre]"))) {
@@ -150,6 +203,7 @@ function parseHtmlSearch(html: string): HtmlCard[] {
 
     let company = "";
     let city: string | null = null;
+    let dep: string | null = null;
     // Normalise espaces insécables + retours à la ligne avant de découper "COMPANY - DEPT - CITY"
     const sub = (li.querySelector("p.subtext, .subtext")?.textContent ?? "")
       .replace(/ /g, " ")
@@ -163,44 +217,62 @@ function parseHtmlSearch(html: string): HtmlCard[] {
       if (city && /^\d{2,3}$/.test(city) && parts.length >= 3) city = parts[2];
     }
 
-    const dd = li.querySelector("dd")?.textContent?.trim() ?? "";
-    const contract = dd ? dd.split(" - ")[0].trim() : null;
+    // Le lieu a sa propre balise (« ENTREPRISE - <span>34 - PEROLS</span> ») : sans entreprise,
+    // le découpage ci-dessus prenait le département pour le nom de l'entreprise.
+    const clean = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
+    const place = clean(li.querySelector(".subtext span")?.textContent);
+    const placed = /^(\d{2,3}|2[AB]) - (.+)$/i.exec(place);
+    if (placed) {
+      dep = placed[1].toUpperCase();
+      city = placed[2];
+      company = sub.slice(0, sub.lastIndexOf(place)).replace(/[\s-]+$/, "");
+    }
 
-    const snippet = Array.from(li.querySelectorAll("p"))
-      .filter((p) => !(p.getAttribute("class") ?? "").includes("subtext"))
-      .map((p) => p.textContent?.trim() ?? "")
-      .filter((t) => t.length > 20)
-      .join(" ");
+    // « CDI - Temps partiel » (p.contrat), autrefois dans un <dd>.
+    const contract = clean((li.querySelector("p.contrat") ?? li.querySelector("dd"))?.textContent) || null;
 
-    out.push({ id, title, company, city, contract, snippet });
+    // L'extrait de l'offre est dans `p.description` ; les autres paragraphes de la carte
+    // (contrat, « Publié il y a… ») ne décrivent pas le poste. Repli : l'ancien assemblage.
+    const snippet =
+      li.querySelector("p.description")?.textContent?.replace(/\s+/g, " ").trim() ||
+      Array.from(li.querySelectorAll("p"))
+        .filter((p) => !(p.getAttribute("class") ?? "").includes("subtext"))
+        .map((p) => p.textContent?.trim() ?? "")
+        .filter((t) => t.length > 20)
+        .join(" ");
+
+    const postedAt = postedAtFromCardDate(li.querySelector("p.date")?.textContent ?? "");
+
+    out.push({ id, title, company, city, contract, snippet, postedAt, dep });
   }
   return out;
 }
 
-async function fetchHtmlPage(keywords: string, page: number): Promise<HtmlCard[]> {
+async function fetchHtmlPage(keywords: string, page: number, criteria: ScrapeCriteria): Promise<HtmlCard[]> {
+  // Le site pagine par `range=début-fin` ; il ignore `page` et renvoyait alors
+  // toujours les 20 premières offres (C24, 08/12/2026).
+  const start = (page - 1) * PAGE_SIZE;
   const params = new URLSearchParams({
     motsCles: keywords,
     offresPartenaires: "true",
-    page: String(page),
+    range: `${start}-${start + PAGE_SIZE - 1}`,
   });
+  if (criteria.near) {
+    params.set("lieux", criteria.near.commune);
+    params.set("rayon", String(criteria.near.radiusKm));
+  }
+  if (criteria.partTime) params.set("dureeHebdo", "2"); // case « Temps partiel » du site
   const res = await fetch(`${SEARCH_PAGE}?${params}`, { headers: BROWSER_HEADERS });
   if (!res.ok) throw new Error(`France Travail HTTP ${res.status}`);
   return parseHtmlSearch(await res.text());
 }
 
-export async function enrichCard(card: HtmlCard): Promise<ScrapedOffre> {
+export async function enrichCard(card: HtmlCard, readDetail = true): Promise<ScrapedOffre> {
   const url = `https://candidat.francetravail.fr/offres/recherche/detail/${card.id}`;
   let descHtml: string | null = null;
   try {
-    const res = await fetch(url, { headers: BROWSER_HEADERS });
-    if (res.ok) {
-      const doc = parseDocument(await res.text());
-      const ld = extractJobPostingLd(doc);
-      descHtml =
-        ld?.description_html ||
-        firstMatchHtml(doc, DETAIL_SELECTORS, 200) ||
-        largestTextBlockHtml(doc, 300);
-    }
+    const res = readDetail ? await fetch(url, { headers: BROWSER_HEADERS }) : null;
+    if (res?.ok) descHtml = detailDescriptionHtml(parseDocument(await res.text()));
   } catch {
     // détail indisponible — on retombe sur le snippet
   }
@@ -221,10 +293,10 @@ export async function enrichCard(card: HtmlCard): Promise<ScrapedOffre> {
     description_html,
     description_text,
     description_status: okStatus ? "ok" : "failed",
-    posted_at: null,
+    posted_at: card.postedAt ?? null,
     is_vie: detectVie({ source: SOURCE, title: card.title, description: description_text, url }),
-    raw_payload: { id: card.id },
-    scrape_errors: okStatus ? undefined : "description introuvable",
+    raw_payload: card.dep ? { id: card.id, dep: card.dep } : { id: card.id },
+    scrape_errors: !okStatus ? "description introuvable" : descHtml ? undefined : SNIPPET_ONLY,
   };
 }
 
@@ -242,7 +314,8 @@ export const francetravailScraper: Scraper = {
       return;
     }
 
-    const max = criteria.maxOffres ?? 50;
+    // Autour d'une ville, les résultats sont peu nombreux et tous à portée : plafond plus haut.
+    const max = criteria.maxOffres ?? (criteria.near ? 200 : 50);
     const queries = criteria.sectors.length ? criteria.sectors : [""];
 
     // Stratégie 1 : API officielle (descriptions complètes, aucun fetch détail nécessaire)
@@ -250,7 +323,7 @@ export const francetravailScraper: Scraper = {
     for (const q of queries) {
       let start = 0;
       while (apiOffres.size < max && start < 150) {
-        const jobs = await fetchApi(q, start, 50);
+        const jobs = await fetchApi(q, start, 50, criteria);
         if (!jobs.length) break;
         for (const j of jobs) {
           const o = apiJobToScraped(j);
@@ -278,19 +351,23 @@ export const francetravailScraper: Scraper = {
 
     // Stratégie 2 : HTML fallback
     const seen = new Map<string, HtmlCard>();
-    for (const q of queries) {
-      for (let page = 1; page <= 3 && seen.size < max; page++) {
+    // Page 1 de chaque recherche, puis page 2… : le premier mot-clé ne remplit pas à lui
+    // seul tout le quota d'offres.
+    let open = queries;
+    for (let page = 1; page <= 3 && open.length && seen.size < max; page++) {
+      const next: string[] = [];
+      for (const q of open) {
+        if (seen.size >= max) break;
         try {
-          const cards = await fetchHtmlPage(q, page);
-          if (!cards.length) break;
+          const cards = await fetchHtmlPage(q, page, criteria);
           for (const c of cards) if (!seen.has(c.id)) seen.set(c.id, c);
-          if (cards.length < 10) break;
+          if (cards.length === PAGE_SIZE) next.push(q); // page incomplète : c'était la dernière
           await sleep(1200);
         } catch {
-          break;
+          // recherche en échec : on passe à la suivante
         }
       }
-      if (seen.size >= max) break;
+      open = next;
     }
 
     const cards = Array.from(seen.values()).slice(0, max);
@@ -299,9 +376,14 @@ export const francetravailScraper: Scraper = {
     let ok = 0;
     let failed = 0;
     let consecutiveFails = 0;
+    // Trois pages de détail de suite sans description : le site ne la donne plus, on cesse
+    // de les demander (une requête et une seconde d'attente économisées par offre).
+    let withoutDetail = 0;
     for (let i = 0; i < cards.length; i++) {
       try {
-        const offre = await enrichCard(cards[i]);
+        const readDetail = withoutDetail < 3;
+        const offre = await enrichCard(cards[i], readDetail);
+        withoutDetail = offre.scrape_errors ? withoutDetail + 1 : 0;
         yield offre;
         if (offre.description_status === "ok") {
           ok++;
@@ -318,7 +400,7 @@ export const francetravailScraper: Scraper = {
           status: offre.description_status === "ok" ? "ok" : "failed",
         });
         if (consecutiveFails >= 10) break;
-        await sleep(900 + Math.random() * 600);
+        if (readDetail) await sleep(900 + Math.random() * 600);
       } catch {
         failed++;
         consecutiveFails++;

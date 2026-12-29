@@ -1,6 +1,8 @@
 import { offresCounts, parseMinScore, searchOffres } from "@/lib/db/offres";
 import { getDistanceHome, suggestedDistanceHome } from "@/lib/distance/home";
 import { PageHeader } from "@/components/app/page-header";
+import { LocalScanSettings } from "@/components/app/local-scan-settings";
+import { getLocalSearch, SCAN_RADII } from "@/lib/scan/local-search";
 import { OffresList } from "./list";
 import { ScanButton } from "./scan-button";
 
@@ -38,7 +40,8 @@ export default async function OffresPage({ searchParams }: { searchParams: Promi
         subtitle={subtitle}
         actions={<ScanButton />}
       />
-      <OffresList initialResult={initial} initialVieOnly={vieOnly} initialMinScore={minScore} homeSuggestion={homeSuggestion} />
+      <OffresList initialResult={initial} initialVieOnly={vieOnly} initialMinScore={minScore} homeSuggestion={homeSuggestion}
+        scanSettings={<LocalScanSettings key={home?.code ?? ""} initial={getLocalSearch()} radii={SCAN_RADII} homeLabel={home?.label ?? null} />} />
     </>
   );
 }
